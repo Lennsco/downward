@@ -124,12 +124,12 @@ SearchNode SearchSpace::get_node(const State &state) {
     return SearchNode(state, search_node_infos[state]);
 }
 
-void SearchSpace::trace_path(
+void SearchSpace::trace_path( //Edges are pointers to the parent node. Path is build.
     const State &goal_state, vector<OperatorID> &path) const {
     State current_state = goal_state;
     assert(current_state.get_registry() == &state_registry);
     assert(path.empty());
-    for (;;) {
+    for (;;) { // for (;;) creates an infinite loop
         const SearchNodeInfo &info = search_node_infos[current_state];
         if (info.creating_operator == OperatorID::no_operator) {
             assert(info.parent_state_id == StateID::no_state);
