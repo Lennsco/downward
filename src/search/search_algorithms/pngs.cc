@@ -19,10 +19,7 @@
 #include <cassert>
 
 
-
-
 using namespace std;
-
 namespace pngs{
 
 PNG_Search::PNG_Search(
@@ -38,7 +35,6 @@ PNG_Search::PNG_Search(
         seed_plan_search(search), //stores the plan found by the search in seed_plan_search
         state_to_vertex(-1),
         visited_in_run(-1), //Like lookup tables keyed by state. 
-        //state_is_goal(-1), // 1 for true, 0 for false
         plan_file(plan_file),
         m(m),
         limit(limit),
@@ -108,26 +104,28 @@ SearchStatus PNG_Search::step(){
         utils::Duration build_time = build_timer.stop();
         int expanded_now = statistics.get_expanded() - expanded_before;
         int generated_now = statistics.get_generated( ) - generated_before;
-        assert(num_edges == num_seed_edges + generated_now);
+        assert(num_edges <= num_seed_edges + generated_now);
 
         int cost_before = best_cost;
         utils::Timer extract_timer;
 
-        optional<Plan> improved = extract_cheapest_plan(best_cost); //find cheapest plan. 
+        Plan improved = extract_cheapest_plan(best_cost); //find cheapest plan. 
         utils::Duration extract_time = extract_timer.stop();
-    
-        if(improved && plan_validation(*improved)){
-            int new_cost = calculate_plan_cost(*improved, task_proxy);
-            log << "PNGS iteration: " << iteration 
+
+        bool accepted = !improved.empty() && plan_validation(improved);
+        int new_cost = accepted ? calculate_plan_cost(improved, task_proxy) : best_cost;
+
+        log << "PNGS iteration: " << iteration 
             << " L = " << current_limit
             << " V= " << verticies.size()
             << " E= " << num_edges
             << " goals= " << num_goal_verticies
             << " expanded= " << expanded_now
             << " build time = " << build_time
-            << " extraction time = " << extract_time
-            << "(improved) cost:  " << cost_before << " -> " << best_cost << endl;
-            best_plan = *improved;
+            << " extraction time = " << extract_time << endl;
+            log  << "cost:  " << cost_before << " -> " << new_cost << endl;
+        if(accepted){
+            best_plan = move(improved);
             best_cost = new_cost;
             set_plan(best_plan);
             plan_manager.save_plan(best_plan, task_proxy, true);
@@ -142,13 +140,12 @@ SearchStatus PNG_Search::step(){
         previous_num_vertices = verticies.size();
         
 
-    if(current_limit > max_limit / 2){ //Stops the doubling of current_limit
+    if(current_limit >= max_limit){ //Stops the doubling of current_limit
         log << "MAX Limit reached..." << endl;
         return get_finished_search_status();
-        //If timeout then get_finished_search_status will not cover it, find different way for that aswell.
     }
 
-    current_limit *= 2; //Anytime 
+    current_limit = min(current_limit *2, max_limit); //Anytime, if current exeeds max than set current to max. 
     return IN_PROGRESS;
 
    
@@ -156,7 +153,9 @@ SearchStatus PNG_Search::step(){
 
 void PNG_Search::reset_graph(){ //Resets graph for each round for search of the best plan. 
     verticies.clear();
-    link.clear();
+    edges.clear();
+    edge_start.clear();
+    edge_count.clear();
     vertex_is_goal.clear();
     num_edges = 0;
     num_goal_verticies = 0;
@@ -166,8 +165,6 @@ void PNG_Search::reset_graph(){ //Resets graph for each round for search of the 
 void PNG_Search::print_statistics() const{
     statistics.print_detailed_statistics();
     search_space.print_statistics();
-   // log << "print statistics works" << endl;
-
 }
 
 Plan  PNG_Search::read_plan_file(const string &plan_path){ //Read actions ->Translate OperatorID, by stripping the plan to its op_names and matching it to their IDs.
@@ -259,7 +256,8 @@ int PNG_Search::add_vertex(const State &state){ //verticies are created or tell 
 
     int index = verticies.size(); //If no then build new entry. Give it a new free pos. 
     verticies.push_back(state.get_id());
-    link.emplace_back();
+    edge_start.push_back(0);
+    edge_count.push_back(0);
     state_to_vertex[state] = index;
     bool cond = task_properties::is_goal_state(task_proxy, state);
     vertex_iteration[state] = current_iteration;
@@ -268,8 +266,6 @@ int PNG_Search::add_vertex(const State &state){ //verticies are created or tell 
         num_goal_verticies++; 
     }
     vertex_is_goal.push_back(cond); //Bool gets converted into char and sets 1 or 0. 
-   
-    //state_is_goal[state] = cond ? 1 : 0; //If Goal state = 1 else state = 0. For Extraction.
 
     return index; 
 
@@ -292,7 +288,9 @@ void PNG_Search::build_seed_graph(const Plan &seed_plan){ //Builds the graph fro
 
         State next = state_registry.get_successor_state(current,op);
         int target = add_vertex(next);
-        link[from].push_back(Edge{target, op_id});
+        edge_start[from] = static_cast<int>(edges.size());
+        edge_count[from] = 1; 
+        edges.push_back(Edge{target, op_id});
         ++num_edges;
         current = next;
         from = target;  
@@ -302,8 +300,6 @@ void PNG_Search::build_seed_graph(const Plan &seed_plan){ //Builds the graph fro
     bool cond = task_properties::is_goal_state(task_proxy, current);
     log << "Number of vertices: " << verticies.size() << " \nNumber of Edges: " << num_edges << " \n final state is goal state? " << boolalpha << cond << endl;
     
-
-
 }
 
 int PNG_Search::blind_h(const State &state) const {
@@ -332,23 +328,30 @@ void PNG_Search::M_breadth_first_search(StateID seed_id, int current_run){ //bfs
         vector<OperatorID> ops; //what actions can I take from vertex "from"
         successor_generator.generate_applicable_ops(state, ops);
 
+        bool write_edges = (edges_written_in_iteration[state]!= current_iteration);
+        edges_written_in_iteration[state] = current_iteration;
+
+        if(write_edges){
+            edge_start[from] = static_cast<int>(edges.size());
+            edge_count[from] = 0;
+        }
+
         for(OperatorID op_id : ops){
             OperatorProxy op = task_proxy.get_operators()[op_id];
             State next = state_registry.get_successor_state(state, op);
             statistics.inc_generated();
             
             int target = add_vertex(next);
-            link[from].push_back(Edge{target, op_id});
-            ++num_edges; //If new neighbor found add it. 
+            if(write_edges){
+                edges.push_back(Edge{target, op_id});
+                ++edge_count[from];
+                ++num_edges; //If new neighbor found add it. 
+            }
 
             bool new_for_this_run = (visited_in_run[next]) != current_run; //Has this exploration already queued in this place? 
             if(new_for_this_run){
                 visited_in_run[next] = current_run;
                 queue.push_back(next.get_id());
-                
-                //if(num_expanded_in_run >= current_limit){ //if the discovered vertex reaches the limit then its done.
-                //    break;
-               // }
             }
 
         }
@@ -382,14 +385,25 @@ void PNG_Search::M_astar_search(StateID seed_id, int current_run){ //blind A* fo
 
         vector<OperatorID> ops; //what actions can I take from vertex "from"
         successor_generator.generate_applicable_ops(state, ops);
+        
+        bool write_edges = (edges_written_in_iteration[state]!= current_iteration);
+        edges_written_in_iteration[state] = current_iteration;
+
+        if(write_edges){
+            edge_start[from] = static_cast<int>(edges.size());
+            edge_count[from] = 0;
+        }
 
         for(OperatorID op_id : ops){
             OperatorProxy op = task_proxy.get_operators()[op_id];
             State next = state_registry.get_successor_state(state, op);
             statistics.inc_generated();
             int target = add_vertex(next);
-            link[from].push_back(Edge{target, op_id});
-            ++num_edges;
+            if(write_edges){
+                edges.push_back(Edge{target, op_id});
+                ++edge_count[from];
+                ++num_edges;
+            }
 
             int step = get_adjusted_action_cost(op, PLUSONE, is_unit_cost);
             int new_g = g_in_run[state] + step;
@@ -419,8 +433,6 @@ void PNG_Search::build_neighborhood_graph(){
         if(m == MGraphSearch::ASTAR || m == MGraphSearch::BOTH){
              M_astar_search(verticies[i], next_run_id++);
         }
-
-        //log << "|V|: " << verticies.size() << "\n Edges: " << num_edges << "\n seeds: " << num_seed_vertices << " \n limit: " << current_limit << endl;
     }
     log << "|V|: " << verticies.size() << "\n Edges: " << num_edges << "\n seeds: " << num_seed_vertices << " \n limit: " << current_limit << endl;
 
@@ -452,10 +464,13 @@ bool PNG_Search::plan_validation(const Plan &plan){ //Takes plan and checks for 
 }
 
 
-optional<Plan> PNG_Search::extract_cheapest_plan(int seed_cost){   //Find shortcut, dijkstra. 
+//If there are invalid plans we return an empty plan called null_plan. 
+//An empty_plan can be valid if start == goal, but we aswell check for NO IMPROVEMENT, the seed_cost would be 0. 
+Plan PNG_Search::extract_cheapest_plan(int seed_cost){   //Find shortcut, dijkstra. 
     if(num_goal_verticies == 0){
-        log << "Neigborhooxd graph contains no goal vertex." << endl;
-        return nullopt;
+       log << "Neigborhooxd graph contains no goal vertex." << endl;
+       Plan null_plan;
+         return null_plan;
     } //If no goal why even using dijstra
 
     priority_queues::AdaptiveQueue<int> open_queue;
@@ -481,7 +496,11 @@ optional<Plan> PNG_Search::extract_cheapest_plan(int seed_cost){   //Find shortc
             break;
         }
 
-        for(const Edge &edge : link[vert]){ //loops over every outgoing edge of vert. 
+        int begin = edge_start[vert];
+        int end = begin + edge_count[vert];
+
+        for(int i = begin; i < end; i++){ //loops over every outgoing edge of vert. 
+            const Edge &edge = edges[i];
             int edge_cost = task_proxy.get_operators()[edge.op].get_cost();
             int new_cost = distance[vert] + edge_cost;
             if(new_cost < distance[edge.target]){ //found a cheaper route
@@ -494,10 +513,11 @@ optional<Plan> PNG_Search::extract_cheapest_plan(int seed_cost){   //Find shortc
         }
 
     }
-    if(goal_vertex == -1){
-        log << "Goal vertex is not reachable in the neighorhood graph" << endl;
-        return nullopt;
-
+     if(goal_vertex == -1){
+         log << "Goal vertex is not reachable in the neighorhood graph" << endl;
+         Plan null_plan;
+         return null_plan;
+ 
     }
 
     Plan plan_extracted; 
@@ -513,22 +533,21 @@ optional<Plan> PNG_Search::extract_cheapest_plan(int seed_cost){   //Find shortc
     int extracted_cost = distance[goal_vertex];
     log << "Plan EXTRACTED: " << plan_extracted.size() << " ACTIONS, COST " << distance[goal_vertex] << endl;
   
-     if(extracted_cost == seed_cost){
-        log << "No improvement" << endl;
-        return nullopt;
-     }
+    if(extracted_cost == seed_cost){
+         log << "No improvement" << endl;
+         Plan null_plan;
+         return null_plan;
+    }
 
-      if(extracted_cost > seed_cost){
+    if(extracted_cost > seed_cost){
         log << "Impossible" << endl;
-        return nullopt;
+        Plan null_plan;
+        return null_plan;
     }
 
    
     log << "Improvement " << seed_cost << " to:" << extracted_cost <<  endl;
     return plan_extracted;
-
-    
-    
 
 }
 
@@ -539,11 +558,7 @@ void PNG_Search::save_plan_if_necessary(){
         return;
     }
 
-    OperatorsProxy operators = task_proxy.get_operators();
-    for(OperatorID op_id : best_plan){
-        log << operators[op_id].get_name() << " (" << operators[op_id].get_cost() << " )" << endl; 
-    }
-    log << "Plan lenght: " << best_plan.size() << "steps" << endl;
+    log << "Plan lenght: " << best_plan.size() << " steps" << endl;
     log << "plan cost: " << best_cost << endl;
 
 }
@@ -564,7 +579,7 @@ class PNGSearchFeature : public plugins::TypedFeature<TaskIndependentSearchAlgor
             "m", "graph search method m, like {bfs, astar, both}", "bfs");
 
         add_option<int>(
-            "limit", "limit denotes the exploration Limit of the search");
+            "limit", "limit denotes the exploration Limit of the search",plugins::ArgumentInfo::NO_DEFAULT, plugins::Bounds("1", "infinity"));
 
         add_option<int>(
             "max_limit", "max_limit denotes when limit should stop", "100000", plugins::Bounds("0", "infinity"));

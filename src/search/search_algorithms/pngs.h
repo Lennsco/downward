@@ -6,15 +6,12 @@
 #include <memory>
 #include <string>
 #include <vector>
-#include <optional>
 
 namespace pngs {
 
 enum class MGraphSearch{
     BFS, ASTAR, BOTH
 };
-
-
 
 class PNG_Search : public SearchAlgorithm{
     protected:
@@ -23,7 +20,7 @@ class PNG_Search : public SearchAlgorithm{
     virtual void save_plan_if_necessary() override;
 
     void build_neighborhood_graph();
-    std::optional<Plan> extract_cheapest_plan(int seed_cost);
+    Plan extract_cheapest_plan(int seed_cost);
     void build_seed_graph(const Plan &seed_plan);
     int add_vertex(const State &state);
     void M_breadth_first_search(StateID seed_id, int current_run);
@@ -47,10 +44,14 @@ class PNG_Search : public SearchAlgorithm{
     MGraphSearch m;
     int limit;
     int max_limit;
-    int num_edges = 0;
+    long long num_edges = 0;
     int min_operator_cost = 0; // task_properties::get_min_operator_cost(task_proxy)
     std::vector<StateID> verticies; //store just state id, which can lookup state.
-    std::vector<std::vector<Edge>> link;  //needs a better name for this O -> O
+    
+    std::vector<Edge> edges; //CSR
+    std::vector<int> edge_start;
+    std::vector<int> edge_count;
+
     std::vector<char> vertex_is_goal; 
     int num_goal_verticies = 0; 
     Plan best_plan;
@@ -58,10 +59,11 @@ class PNG_Search : public SearchAlgorithm{
     int current_limit = 0;
     bool seed_search_done = false;
     int next_run_id = 0; 
-    int previous_num_vertices = 0;
+    size_t previous_num_vertices = 0;
     PerStateInformation<int> vertex_iteration;
     int current_iteration = 0;
     int iteration = 0; 
+    PerStateInformation<int> edges_written_in_iteration;
 
 
 
