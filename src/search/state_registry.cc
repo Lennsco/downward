@@ -66,6 +66,19 @@ const State &StateRegistry::get_initial_state() {
     return *cached_initial_state;
 }
 
+StateID StateRegistry::register_state(const vector<int> &values){
+    assert(static_cast<int>(values.size()) == num_variables);
+    assert(!task_properties::has_axioms(task_proxy));
+    int num_bins = get_bins_per_state();
+    unique_ptr<PackedStateBin[]> buffer(new PackedStateBin[num_bins]);
+    fill_n(buffer.get(), num_bins, 0);
+    for(size_t i = 0; i < values.size(); ++i){
+        state_packer.set(buffer.get(), i , values[i]);
+    }
+    state_data_pool.push_back(buffer.get());
+    return insert_id_or_pop_state();
+}
+
 // TODO it would be nice to move the actual state creation (and operator
 // application)
 //      out of the StateRegistry. This could for example be done by global

@@ -215,6 +215,8 @@ public:
     State get_successor_state(
         const State &predecessor, const OperatorProxy &op);
 
+    /*Unlike get_successor_state, does not require a state to be reachable from the initial state */
+    StateID register_state(const std::vector<int> &values);
     /*
       Returns the number of states registered so far.
     */

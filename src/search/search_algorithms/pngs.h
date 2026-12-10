@@ -10,10 +10,32 @@
 namespace pngs {
 
 enum class MGraphSearch{
-    BFS, ASTAR, BOTH
+    BFS, ASTAR, ASTAR_BFS, BBFS, ASTAR_BBFS, BFS_BBFS
 };
 
 class PNG_Search : public SearchAlgorithm{
+
+     struct Edge {
+        int source;
+        int target;
+        OperatorID op;
+
+        bool operator<(const Edge &other) const{
+            if(source != other.source) return source < other.source;
+            if(target != other.target) return target < other.target;
+            return op < other.op;
+        }
+        bool operator==(const Edge &other) const{
+            return source == other.source && target == other.target && op == other.op;
+        }
+    };
+
+    struct RegressionOp{
+        OperatorID op;
+        std::vector<FactPair> must_hold_in_successor; 
+        std::vector<FactPair> set_in_predecessor; //to be set in the predecessor
+    };
+
     protected:
     virtual void initialize() override;
     virtual SearchStatus step() override;
@@ -25,23 +47,29 @@ class PNG_Search : public SearchAlgorithm{
     int add_vertex(const State &state);
     void M_breadth_first_search(StateID seed_id, int current_run);
     void M_astar_search(StateID seed_id, int current_run);
+    void M_backward_breadth_first_search(StateID seed_id, int current_run);
+    void finalize_graph();
+    void build_regression_ops();
+    bool compute_predecessor(const RegressionOp &r,const std::vector<int> &successor_values, std::vector<int> &predecessor_values) const;
+    #ifndef NDEBUG
+        bool reproduces_successor(const std::vector<int> &predecessor_values, OperatorID op, const std::vector<int> &successor_values) const;
+    #endif
     bool plan_validation(const Plan &plan);
     void reset_graph();
     int blind_h(const State &state) const;
-    Plan read_plan_file(const std::string &path);
-
-     struct Edge {  
-        int target; //vertex index it points to
-        OperatorID op; //which action to take / was taken
-    };
-
+   
+    std::vector<RegressionOp> regression_ops;
+    std::vector<int>predecessor_buffer; 
 
     std::shared_ptr<SearchAlgorithm> seed_plan_search; //includes the option too first search for seed plan. 
     PerStateInformation<int> state_to_vertex;
     PerStateInformation<int> visited_in_run;
     PerStateInformation<int> g_in_run; // valid where visited_in_run[s] == current_run
-    std::string plan_file;
+
     MGraphSearch m;
+    bool use_astar = false;
+    bool use_bfs = false;
+    bool use_bbfs = false;
     int limit;
     int max_limit;
     long long num_edges = 0;
@@ -63,11 +91,9 @@ class PNG_Search : public SearchAlgorithm{
     PerStateInformation<int> vertex_iteration;
     int current_iteration = 0;
     int iteration = 0; 
-    PerStateInformation<int> edges_written_in_iteration;
 
 
-
-
+   
     SearchStatus best_status; //Returns the stauts of the search
     void update_best_status(
         const std::shared_ptr<SearchAlgorithm> &task_specific_search);
@@ -77,7 +103,6 @@ class PNG_Search : public SearchAlgorithm{
         const std::shared_ptr<AbstractTask> &task,
         const std::shared_ptr<SearchAlgorithm>
             &search,
-        std::string plan_file,
         MGraphSearch m,
         int limit,
         int max_limit,
